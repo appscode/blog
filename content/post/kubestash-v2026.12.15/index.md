@@ -146,14 +146,6 @@ KubeStash makes the damage visible. After overwriting some data packs, the next 
 - *Data was overwritten.* Roll the prefix back to its exact state at a time `T` just before the attack: copy each key's version at `T` forward as the new current version, and hide keys that did not exist at `T` with a plain delete. Backups up to `T` restore normally; backups taken after `T` are lost. Pick `T` early rather than late, because restic repositories only grow, so rolling back further costs backups but never correctness.
 - In our test, three rounds of overwrites hit the data packs, the index, `config`, the key file and the KubeStash metadata. A restore of the last good snapshot failed with `invalid data returned`. After rolling back to a time just before the attack, the same restore succeeded and all 20 table checksums matched.
 
-**Upgrading.** Helm does not update CRDs, so apply the new `BackupStorage` CRD yourself before or after `helm upgrade`:
-
-```bash
-$ kubectl apply --server-side --force-conflicts -f crds/storage.kubestash.com_backupstorages.yaml
-```
-
-> **Tested on AWS S3 only.** Other S3-compatible providers (MinIO, Ceph) and non-S3 providers were not tested. Locked objects cannot be wiped before their retention ends, so a `WipeOut` deletion policy on a Compliance bucket was not tested either. Object Lock does not protect against someone with admin rights on the bucket or account who removes the deny policy, or against not noticing for N days, after which your own lifecycle rule purges the old versions.
-
 ---
 
 #### KubeDB Archivers: Retention Derived from the `RetentionPolicy`
