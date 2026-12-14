@@ -15,17 +15,15 @@ tags:
 - security
 ---
 
-We are pleased to announce the release of [KubeStash v2026.12.15](https://kubestash.com/docs/v2026.12.15/setup/). This release brings **S3 Object Lock (WORM) support** so your backups survive ransomware and leaked credentials, **automatic cleanup of Oracle RMAN backup pieces** when a repository is wiped, **Oracle manifest restore**, and **one accessor per local `BackupStorage`**. You can check out the full changelog [HERE](https://github.com/kubestash/CHANGELOG/blob/master/releases/v2026.12.15/README.md). In this post, we'll highlight the key changes.
+We are pleased to announce the release of [KubeStash v2026.12.15](https://kubestash.com/docs/v2026.12.15/setup/). This release brings **S3 Object Lock (WORM) support** so your backups survive ransomware and leaked credentials, **retention of archiver logs derived from the `RetentionPolicy`**, **one accessor per local `BackupStorage`**, and **automatic cleanup of Oracle RMAN backup pieces** plus Oracle manifest restore. You can check out the full changelog [HERE](https://github.com/kubestash/CHANGELOG/blob/master/releases/v2026.12.15/README.md). In this post, we'll highlight the key changes.
 
 ---
 
 ### Quick highlights
 - Added **S3 Object Lock (WORM)** support to `BackupStorage` through `spec.objectLock`, with an `ObjectLockVerified` condition and a `status.objectLock` report of what the bucket actually enforces.
-- Deleting a `WipeOut` **Oracle** `Repository` now also deletes the **RMAN backup pieces** from the bucket.
-- Added **Oracle manifest restore** (`spec.manifestOptions.oracle`).
+- KubeDB's **PostgreSQL, MySQL and MariaDB** operators now **derive the WAL/binlog retention** of an archiver from its `RetentionPolicy`.
 - Every local (`provider: local`) `BackupStorage` now gets its **own accessor**, so several local storages can live side by side in one namespace.
-- KubeDB's PostgreSQL, MySQL and MariaDB operators now **derive the WAL/binlog retention** of an archiver from its `RetentionPolicy`.
-- Dropped an unused `Endpoints` permission from the backup, restore and verify job roles.
+- Deleting a `WipeOut` **Oracle** `Repository` now also deletes the **RMAN backup pieces** from the bucket.
 
 ---
 
@@ -158,134 +156,6 @@ $ kubectl apply --server-side --force-conflicts -f crds/storage.kubestash.com_ba
 
 ---
 
-#### Oracle: Clean Up RMAN Backup Pieces on `WipeOut`
-
-KubeStash's Oracle physical backup uses RMAN, which writes its backup pieces at the **bucket root**, outside the `Repository`'s own path. That meant deleting a `WipeOut` Oracle `Repository` removed the `Snapshot` objects, but the RMAN data could be left behind in the bucket, quietly costing you storage.
-
-Now, when a `Repository` that holds Oracle snapshots is deleted with `deletionPolicy: WipeOut`, KubeStash first runs a **cleaner Job** from the Oracle plugin. The Job deletes the RMAN backup pieces identified by the `Repository`'s `Snapshot`s, and only then does the `Repository` finish deleting. A failed run is retried with backoff, and the progress is visible on the `Repository` as the **`OracleDataCleaned`** condition:
-
-```yaml
-apiVersion: storage.kubestash.com/v1alpha1
-kind: Repository
-metadata:
-  name: oracle-s3-repo
-  namespace: demo
-spec:
-  appRef:
-    apiGroup: kubedb.com
-    kind: Oracle
-    name: sa-test
-    namespace: demo
-  storageRef:
-    name: s3-storage
-    namespace: demo
-  path: /oracle
-  deletionPolicy: WipeOut        # the RMAN backup pieces are now deleted too
-```
-
-```bash
-$ kubectl -n demo delete repository oracle-s3-repo
-$ kubectl -n demo get repository oracle-s3-repo -o jsonpath='{.status.conditions[?(@.type=="OracleDataCleaned")]}'
-```
-
-The condition moves through `OracleDataCleanupRunning`, then `OracleDataCleanupSucceeded`, or `OracleDataCleanupFailed` with the failing Job and its message. Repositories of other databases are not affected.
-
-#### Oracle: Manifest Restore
-
-`RestoreSession` can now restore the **Kubernetes manifests** of an Oracle database, as it already does for other KubeDB databases. Select what to restore with `spec.manifestOptions.oracle`:
-
-```yaml
-apiVersion: core.kubestash.com/v1alpha1
-kind: RestoreSession
-metadata:
-  name: oracle-manifest-restore
-  namespace: demo
-spec:
-  target:
-    apiGroup: kubedb.com
-    kind: Oracle
-    namespace: demo
-    name: sa-test
-  dataSource:
-    repository: oracle-s3-repo
-    snapshot: latest
-    encryptionSecret:
-      name: encrypt-secret
-      namespace: demo
-  addon:
-    name: oracle-addon
-    tasks:
-      - name: manifest-restore
-  manifestOptions:
-    oracle:
-      restoreNamespace: demo-restored   # where the manifests are applied
-      db: true                          # restore the Oracle object
-      dbName: sa-test-restored          # new name for the Oracle object
-      authSecret: true                  # restore the auth Secret
-      authSecretName: sa-test-restored-auth
-```
-
----
-
-#### One Accessor per Local `BackupStorage`
-
-KubeStash uses a small **accessor** Deployment to reach local (`provider: local`) storage, for example when you run `kubectl kubestash download`. Until now, every local `BackupStorage` in a namespace shared a single accessor and a single `ServiceAccount`. Two storages with different security needs therefore had to share a pod security context.
-
-Each local `BackupStorage` now gets **its own accessor**, named `<backupstorage-name>-kubestash-netvol-accessor`, with its own `ServiceAccount` and RBAC. The pods carry invoker labels so that the accessors of different storages never select each other's pods:
-
-```yaml
-apiVersion: storage.kubestash.com/v1alpha1
-kind: BackupStorage
-metadata:
-  name: team-a-storage
-  namespace: demo
-spec:
-  storage:
-    provider: local
-    local:
-      mountPath: /safe/data
-      persistentVolumeClaim:
-        claimName: team-a-backup-pvc
-  runtimeSettings:
-    pod:
-      securityContext:
-        fsGroup: 65534        # applies to this storage's accessor only
-  usagePolicy:
-    allowedNamespaces:
-      from: Same
----
-apiVersion: storage.kubestash.com/v1alpha1
-kind: BackupStorage
-metadata:
-  name: team-b-storage
-  namespace: demo
-spec:
-  storage:
-    provider: local
-    local:
-      mountPath: /safe/data
-      persistentVolumeClaim:
-        claimName: team-b-backup-pvc
-  runtimeSettings:
-    pod:
-      securityContext:
-        fsGroup: 1000         # a different security context, no longer shared
-  usagePolicy:
-    allowedNamespaces:
-      from: Same
-```
-
-```bash
-$ kubectl -n demo get deploy
-NAME                                       READY   UP-TO-DATE   AVAILABLE
-team-a-storage-kubestash-netvol-accessor   1/1     1            1
-team-b-storage-kubestash-netvol-accessor   1/1     1            1
-```
-
-Upgrades are handled for you. When a storage gets its own accessor, its volume is removed from the old shared `kubestash-netvol-accessor` Deployment. Once the last storage has moved out, the shared Deployment is scaled to zero and its `ServiceAccount` is removed, and the empty Deployment is garbage collected with the `BackupStorage` that owns it.
-
----
-
 #### KubeDB Archivers: Retention Derived from the `RetentionPolicy`
 
 This release also includes related changes in the KubeDB **PostgreSQL, MySQL and MariaDB** operators for continuous archiving (PITR). A restore always starts from a full backup, so WAL or binlog files older than the oldest full backup can never be used. Yet the archiver kept them for one year by default, even when your `RetentionPolicy` keeps full backups for only a few days.
@@ -353,6 +223,134 @@ spec:
 ```
 
 Setting `spec.logBackup.retentionPeriod` explicitly always wins. The result is less storage spent on log files you can never restore from.
+
+---
+
+#### One Accessor per Local `BackupStorage`
+
+KubeStash uses a small **accessor** Deployment to reach local (`provider: local`) storage, for example when you run `kubectl kubestash download`. Until now, every local `BackupStorage` in a namespace shared a single accessor and a single `ServiceAccount`. Two storages with different security needs therefore had to share a pod security context.
+
+Each local `BackupStorage` now gets **its own accessor**, named `<backupstorage-name>-kubestash-netvol-accessor`, with its own `ServiceAccount` and RBAC. The pods carry invoker labels so that the accessors of different storages never select each other's pods:
+
+```yaml
+apiVersion: storage.kubestash.com/v1alpha1
+kind: BackupStorage
+metadata:
+  name: team-a-storage
+  namespace: demo
+spec:
+  storage:
+    provider: local
+    local:
+      mountPath: /safe/data
+      persistentVolumeClaim:
+        claimName: team-a-backup-pvc
+  runtimeSettings:
+    pod:
+      securityContext:
+        fsGroup: 65534        # applies to this storage's accessor only
+  usagePolicy:
+    allowedNamespaces:
+      from: Same
+---
+apiVersion: storage.kubestash.com/v1alpha1
+kind: BackupStorage
+metadata:
+  name: team-b-storage
+  namespace: demo
+spec:
+  storage:
+    provider: local
+    local:
+      mountPath: /safe/data
+      persistentVolumeClaim:
+        claimName: team-b-backup-pvc
+  runtimeSettings:
+    pod:
+      securityContext:
+        fsGroup: 1000         # a different security context, no longer shared
+  usagePolicy:
+    allowedNamespaces:
+      from: Same
+```
+
+```bash
+$ kubectl -n demo get deploy
+NAME                                       READY   UP-TO-DATE   AVAILABLE
+team-a-storage-kubestash-netvol-accessor   1/1     1            1
+team-b-storage-kubestash-netvol-accessor   1/1     1            1
+```
+
+Upgrades are handled for you. When a storage gets its own accessor, its volume is removed from the old shared `kubestash-netvol-accessor` Deployment. Once the last storage has moved out, the shared Deployment is scaled to zero and its `ServiceAccount` is removed, and the empty Deployment is garbage collected with the `BackupStorage` that owns it.
+
+---
+
+#### Oracle: Clean Up RMAN Backup Pieces on `WipeOut`
+
+KubeStash's Oracle physical backup uses RMAN, which writes its backup pieces at the **bucket root**, outside the `Repository`'s own path. That meant deleting a `WipeOut` Oracle `Repository` removed the `Snapshot` objects, but the RMAN data could be left behind in the bucket, quietly costing you storage.
+
+Now, when a `Repository` that holds Oracle snapshots is deleted with `deletionPolicy: WipeOut`, KubeStash first runs a **cleaner Job** from the Oracle plugin. The Job deletes the RMAN backup pieces identified by the `Repository`'s `Snapshot`s, and only then does the `Repository` finish deleting. A failed run is retried with backoff, and the progress is visible on the `Repository` as the **`OracleDataCleaned`** condition:
+
+```yaml
+apiVersion: storage.kubestash.com/v1alpha1
+kind: Repository
+metadata:
+  name: oracle-s3-repo
+  namespace: demo
+spec:
+  appRef:
+    apiGroup: kubedb.com
+    kind: Oracle
+    name: sa-test
+    namespace: demo
+  storageRef:
+    name: s3-storage
+    namespace: demo
+  path: /oracle
+  deletionPolicy: WipeOut        # the RMAN backup pieces are now deleted too
+```
+
+```bash
+$ kubectl -n demo delete repository oracle-s3-repo
+$ kubectl -n demo get repository oracle-s3-repo -o jsonpath='{.status.conditions[?(@.type=="OracleDataCleaned")]}'
+```
+
+The condition moves through `OracleDataCleanupRunning`, then `OracleDataCleanupSucceeded`, or `OracleDataCleanupFailed` with the failing Job and its message. Repositories of other databases are not affected.
+
+#### Oracle: Manifest Restore
+
+`RestoreSession` can now restore the **Kubernetes manifests** of an Oracle database, as it already does for other KubeDB databases. Select what to restore with `spec.manifestOptions.oracle`:
+
+```yaml
+apiVersion: core.kubestash.com/v1alpha1
+kind: RestoreSession
+metadata:
+  name: oracle-manifest-restore
+  namespace: demo
+spec:
+  target:
+    apiGroup: kubedb.com
+    kind: Oracle
+    namespace: demo
+    name: sa-test
+  dataSource:
+    repository: oracle-s3-repo
+    snapshot: latest
+    encryptionSecret:
+      name: encrypt-secret
+      namespace: demo
+  addon:
+    name: oracle-addon
+    tasks:
+      - name: manifest-restore
+  manifestOptions:
+    oracle:
+      restoreNamespace: demo-restored   # where the manifests are applied
+      db: true                          # restore the Oracle object
+      dbName: sa-test-restored          # new name for the Oracle object
+      authSecret: true                  # restore the auth Secret
+      authSecretName: sa-test-restored-auth
+```
 
 ---
 
