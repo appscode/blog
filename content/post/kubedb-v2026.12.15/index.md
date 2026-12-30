@@ -493,14 +493,14 @@ See the [Qdrant volume snapshot guide](https://kubedb.com/docs/v2026.12.15/guide
 |---|---|---|
 | Redis 6.2 | `6.2.24` | `6.2.14`, `6.2.16` |
 | Redis 7.0 | - | `7.0.14` |
-| Redis 7.2 | `7.2.17` | `7.2.3`, `7.2.4`, `7.2.6` |
+| Redis 7.2 | `7.2.17` | `7.2.3`, `7.2.6` |
 | Redis 7.4 | `7.4.12` | `7.4.0`, `7.4.1`, `7.4.6` |
 | Redis 8.2 | `8.2.13` | `8.2.2` |
 | Valkey 7.2 | `valkey-7.2.17` | `valkey-7.2.5`, `valkey-7.2.9` |
 | Valkey 8.0 | `valkey-8.0.14` | `valkey-8.0.3` |
 | Valkey 8.1 | `valkey-8.1.13` | `valkey-8.1.1` |
 
-Redis `4.0.11`, `5.0.14`, `6.0.20`, `7.0.15` and `8.0.4` remain active.
+Redis `4.0.11`, `5.0.14`, `6.0.20`, `7.0.15`, `7.2.4` and `8.0.4` remain active.
 
 **Before you upgrade:** the operator skips reconciling a database whose version is marked deprecated, and a deprecated version can't be the target of an `UpdateVersion` ops request. By default, the catalog chart does not install deprecated versions. It keeps a version active if the version is in use (listed in the chart's `versionConfigMap` ConfigMap) or set in `enableVersions`:
 
@@ -554,6 +554,7 @@ spec:
 | Postgres | `19.0`, `19.0-bookworm` |
 | Qdrant | `1.18.3`, `1.19.2`, `1.20.3` |
 | RabbitMQ | `4.2.9`, `4.3.8`, `4.4.1` |
+| Redis / Valkey | `6.2.24`, `7.2.17`, `7.4.12`, `8.2.13`, `valkey-7.2.17`, `valkey-8.0.14`, `valkey-8.1.13` |
 | SingleStore | `9.0.49` |
 
 ---
